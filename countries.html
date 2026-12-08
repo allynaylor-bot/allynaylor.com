@@ -66,6 +66,8 @@ select { font: inherit; font-size: 15px; padding: 7px 10px; border-radius: 8px; 
 .chip-top { display: flex; justify-content: space-between; gap: 6px; font-size: 14px; font-weight: 700; }
 .chip-top span:last-child { font-variant-numeric: tabular-nums; color: var(--muted); font-weight: 400; white-space: nowrap; }
 .chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip-time { display: flex; justify-content: space-between; gap: 6px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.chip-time span:last-child { color: var(--ink); font-weight: 700; }
 .bar { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
 .bar i { display: block; height: 100%; width: 0; background: var(--c); transition: width .4s ease; }
 @media (max-width: 760px) { .chips { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
@@ -176,6 +178,7 @@ select { font: inherit; font-size: 15px; padding: 7px 10px; border-radius: 8px; 
     <span class="best" id="best"></span>
     <div class="confirm" id="actions">
       <button class="btn" type="button" id="revealAllBtn">Show all remaining</button>
+      <button class="btn" type="button" id="resetAllBtn">Reset all</button>
       <button class="btn primary" type="button" id="startBtn">Start</button>
     </div>
     <div class="confirm" id="confirmBox" hidden>
@@ -383,8 +386,18 @@ const totals = {}; ORDER.forEach(k => totals[k] = list.filter(c => c.cont === k)
 
 // ---------- state ----------
 const STORE = "countries-and-capitals.v1";
-let st = { c: {}, k: {}, r: {}, misses: {}, elapsed: 0, region: "ALL", hints: true, best: {} };
+let st = { c: {}, k: {}, r: {}, misses: {}, region: "ALL", hints: true, best: {}, times: null, pending: 0, rec: {} };
 try { const s = JSON.parse(localStorage.getItem(STORE) || "null"); if (s) st = Object.assign(st, s); } catch (e) {}
+// Each continent keeps its own clock; the world time is the six added together.
+if (!st.times) {
+  st.times = { AF: 0, AS: 0, EU: 0, NA: 0, SA: 0, OC: 0 }; st.pending = 0; st.rec = {};
+  // Continents already finished before this version had no clock of their own, so don't record a fake best for them
+  ["AF", "AS", "EU", "NA", "SA", "OC"].forEach(code => {
+    if (COUNTRIES.filter(r => r[1] === code).every(r => st.c[r[0]] && st.k[r[0]])) st.rec[code] = 1;
+  });
+  if (COUNTRIES.every(r => st.c[r[0]] && st.k[r[0]])) st.rec.ALL = 1;
+}
+delete st.elapsed;
 function save() { try { localStorage.setItem(STORE, JSON.stringify(st)); } catch (e) {} }
 const has = (o, c) => !!o[c.name];
 const done = c => has(st.c, c) && has(st.k, c);
@@ -509,17 +522,22 @@ function paint() {
   $("startBtn").textContent = hasProgress() ? "Reset" : "Start";
   const all = pool.every(finished), allMine = pool.every(done);
   $("win").hidden = !all;
-  if (all) $("win").textContent = allMine ? `All ${pool.length} pairs in ${fmt(st.elapsed)}. Every country and capital!` : `Finished: ${pool.filter(done).length} of ${pool.length} pairs were yours. Start again to beat it.`;
+  if (all) $("win").textContent = allMine ? `All ${pool.length} pairs in ${fmt(regionTime())}. Every country and capital!` : `Finished: ${pool.filter(done).length} of ${pool.length} pairs were yours. Start again to beat it.`;
 }
 function fmt(ms) { const t = Math.floor(ms / 1000), h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, s = t % 60; return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(s).padStart(2, "0"); }
-function renderBest() { const b = st.best[st.region]; $("best").innerHTML = b ? `Best for ${st.region === "ALL" ? "the world" : CONT[st.region]}: <b>${fmt(b)}</b>` : ""; }
+function renderBest() {
+  const parts = [];
+  if (st.region !== "ALL" && st.best[st.region]) parts.push(`Best for ${CONT[st.region]}: <b>${fmt(st.best[st.region])}</b>`);
+  parts.push(st.best.ALL ? `Best for the world: <b>${fmt(st.best.ALL)}</b>` : "");
+  $("best").innerHTML = parts.filter(Boolean).join("<br>");
+}
 function renderChips() {
   const box = $("chips"); box.innerHTML = "";
   ORDER.forEach(code => {
     const n = list.filter(c => c.cont === code && done(c)).length;
     const b = document.createElement("button"); b.type = "button"; b.className = "chip" + (st.region === code ? " on" : "");
     b.style.setProperty("--c", `var(--${code.toLowerCase()})`);
-    b.innerHTML = `<span class="chip-top"><span class="chip-name"></span><span>${n} / ${totals[code]}</span></span><span class="bar"><i style="width:${(100 * n / totals[code]).toFixed(1)}%"></i></span>`;
+    b.innerHTML = `<span class="chip-top"><span class="chip-name"></span><span>${n} / ${totals[code]}</span></span><span class="bar"><i style="width:${(100 * n / totals[code]).toFixed(1)}%"></i></span><span class="chip-time"><span>${fmt(st.times[code] + (st.region === code ? st.pending : 0))}</span><span>${st.best[code] ? "Best " + fmt(st.best[code]) : "No best yet"}</span></span>`;
     b.querySelector(".chip-name").textContent = CONT[code];
     b.setAttribute("aria-label", `${CONT[code]}: ${n} of ${totals[code]} pairs. Play ${CONT[code]} only.`);
     b.onclick = () => setRegion(st.region === code ? "ALL" : code);
@@ -606,7 +624,7 @@ function judge(which, fromEnter) {
     if (dSel <= lim) map.forEach((cc, f) => { if (cc !== c) dOther = Math.min(dOther, dist(n, f)); });
     if (!(dSel <= lim && dSel < dOther)) { miss(c); return say(which, "Not quite. Try again, or use Hint.", "warn"); }
   }
-  store[c.name] = 1; save();
+  store[c.name] = 1; credit(c); save();
   setField(which); say(which, exact ? "" : `Yes, it's spelled ${isC ? c.name : c.capital}.`, "ok");
   if (done(c)) return pairDone(c);
   $("askTitle").textContent = isC ? `What's the capital of ${c.name}?` : `Which country has ${c.capital} as its capital?`;
@@ -616,14 +634,22 @@ function judge(which, fromEnter) {
 function miss(c) { st.misses[c.name] = (st.misses[c.name] || 0) + 1; save(); }
 function pairDone(c) {
   const msg = `Yes! ${c.capital} is the capital of ${c.name}.` + (c.note ? " " + c.note : "");
-  checkRegionComplete();
+  checkRegionComplete(c);
   if (mode === "quiz") { deselect(msg); setTimeout(() => { if (mode === "quiz" && !selected) nextQuiz(); }, c.note ? 2200 : 1100); }
   else deselect(msg);
 }
-function checkRegionComplete() {
-  const pool = list.filter(inRegion);
-  if (pool.every(done)) { const b = st.best[st.region]; if (!b || st.elapsed < b) { st.best[st.region] = st.elapsed; save(); } stopTimer(); }
-  else if (pool.every(finished)) stopTimer();
+function checkRegionComplete(c) {
+  if (c) credit(c); else creditRegion();
+  // A continent's best is recorded the moment every pair in it is yours (Show me doesn't count)
+  ORDER.forEach(code => {
+    if (!st.rec[code] && list.filter(x => x.cont === code).every(done)) {
+      st.rec[code] = 1; if (!st.best[code] || st.times[code] < st.best[code]) st.best[code] = st.times[code];
+    }
+  });
+  if (!st.rec.ALL && list.every(done)) { st.rec.ALL = 1; const t = worldTime(); if (!st.best.ALL || t < st.best.ALL) st.best.ALL = t; }
+  save();
+  if (list.filter(inRegion).every(finished)) stopTimer();
+  paint();
 }
 askView.addEventListener("submit", e => {
   e.preventDefault();
@@ -644,7 +670,7 @@ $("hintBtn").onclick = () => {
 };
 $("showBtn").onclick = () => {
   const c = selected; if (!c) return;
-  st.r[c.name] = 1; miss(c); save(); checkRegionComplete();
+  st.r[c.name] = 1; miss(c); save(); checkRegionComplete(c);
   const msg = `It's ${c.name}, capital ${c.capital}.` + (c.note ? " " + c.note : "");
   if (mode === "quiz") { deselect(msg); setTimeout(() => { if (mode === "quiz" && !selected) nextQuiz(); }, 2400); } else deselect(msg);
 };
@@ -716,7 +742,7 @@ function tCheck(box, fromEnter, ignoreGrow) {
   if (tPickC && tPickK) {
     st.c[c.name] = 1; st.k[c.name] = 1; save();
     tSay(`✓ ${c.name}, ${c.capital}` + (c.note ? `. ${c.note}` : ""), "ok");
-    checkRegionComplete();
+    checkRegionComplete(c);
     setTimeout(() => tReset(true), 350);
     return;
   }
@@ -752,14 +778,24 @@ function setMode(m) {
 $("modeFree").onclick = () => setMode("free");
 $("modeQuiz").onclick = () => setMode("quiz");
 $("modeType").onclick = () => setMode("type");
-function setRegion(r) { st.region = r; $("region").value = r; save(); if (selected && !inRegion(selected)) deselect(); paint(); zoomToRegion(); if (mode === "quiz" && !selected) nextQuiz(); if (mode === "type") tReset(); }
+function setRegion(r) { creditRegion(); st.region = r; updateClock(); $("region").value = r; save(); if (selected && !inRegion(selected)) deselect(); paint(); zoomToRegion(); if (mode === "quiz" && !selected) nextQuiz(); if (mode === "type") tReset(); }
 $("region").onchange = e => setRegion(e.target.value);
 $("hintsToggle").onchange = e => { st.hints = e.target.checked; save(); $("contTag").hidden = !st.hints; paint(); };
 
 // ---------- timer ----------
 function startTimer() { if (!timerOn && !list.filter(inRegion).every(finished)) { timerOn = true; lastTick = performance.now(); } }
 function stopTimer() { tick(); timerOn = false; }
-function tick() { if (!timerOn) return; const now = performance.now(); st.elapsed += now - lastTick; lastTick = now; $("clock").textContent = fmt(st.elapsed); }
+const worldTime = () => ORDER.reduce((a, code) => a + st.times[code], 0) + st.pending;
+const regionTime = () => st.region === "ALL" ? worldTime() : st.times[st.region] + st.pending;
+function updateClock() { $("clock").textContent = fmt(regionTime()); }
+// Time since your last answer is "pending" until an answer says which continent it belongs to
+function credit(c) { tick(); st.times[c.cont] += st.pending; st.pending = 0; }
+function creditRegion() { tick(); if (st.region !== "ALL") { st.times[st.region] += st.pending; st.pending = 0; } }
+let lastChipPaint = 0;
+function tick() {
+  if (!timerOn) return; const now = performance.now(); st.pending += now - lastTick; lastTick = now; updateClock();
+  if (now - lastChipPaint > 1000 && st.region !== "ALL") { lastChipPaint = now; renderChips(); }
+}
 setInterval(tick, 500);
 setInterval(save, 5000);
 document.addEventListener("visibilitychange", () => { if (document.hidden) { tick(); save(); timerOn = false; } });
@@ -774,9 +810,9 @@ $("revealAllBtn").onclick = () => ask(`Show every unfinished pair in ${st.region
   list.filter(c => inRegion(c) && !done(c)).forEach(c => st.r[c.name] = 1); save(); checkRegionComplete(); setMode("free"); deselect("All remaining pairs are shown in grey.");
 });
 const regionName = () => st.region === "ALL" ? "the whole world" : CONT[st.region];
-const hasProgress = () => list.some(c => inRegion(c) && (has(st.c, c) || has(st.k, c) || has(st.r, c))) || st.elapsed > 0;
+const hasProgress = () => list.some(c => inRegion(c) && (has(st.c, c) || has(st.k, c) || has(st.r, c))) || regionTime() > 500;
 function beginRound() {
-  st.elapsed = 0; $("clock").textContent = "0:00"; save();
+  st.pending = 0; updateClock(); save();
   timerOn = true; lastTick = performance.now();
   zoomToRegion();
   if (mode === "type") tReset();
@@ -785,14 +821,23 @@ function beginRound() {
 }
 $("startBtn").onclick = () => {
   if (!hasProgress()) return beginRound();
-  ask(`Clear your progress for ${regionName()} and start a new round?`, () => {
+  ask(`Clear ${regionName()} and start a new round? Best times are kept.`, () => {
     list.filter(inRegion).forEach(c => { delete st.c[c.name]; delete st.k[c.name]; delete st.r[c.name]; });
+    (st.region === "ALL" ? ORDER : [st.region]).forEach(code => { st.times[code] = 0; st.rec[code] = 0; });
+    st.rec.ALL = 0; st.pending = 0; timerOn = false;
     selected = null; beginRound();
   });
 };
 
+$("resetAllBtn").onclick = () => ask("Clear every continent and start again from 0 / 197? Best times are kept.", () => {
+  st.c = {}; st.k = {}; st.r = {};
+  ORDER.forEach(code => { st.times[code] = 0; st.rec[code] = 0; });
+  st.rec.ALL = 0; st.pending = 0; timerOn = false; selected = null;
+  beginRound();
+});
+
 // ---------- start ----------
-$("region").value = st.region; $("hintsToggle").checked = st.hints; $("clock").textContent = fmt(st.elapsed);
+$("region").value = st.region; $("hintsToggle").checked = st.hints; updateClock();
 deselect(); zoomToRegion();
 setMode(st.mode || "type");
 </script>
